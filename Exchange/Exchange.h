@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <string>
 #include <memory>
+#include <atomic>
 #include <stdexcept>
 #include "../Stock/Stock.h"
 #include "../OrderBook/OrderBook.h"
@@ -31,7 +32,7 @@ public:
     std::vector<std::string> getStockSymbols() const;
 
     std::unordered_map<std::string, std::shared_ptr<Stock::Stock>> stocks_;
-    bool isRunning = false;
+    std::atomic<bool> isRunning{false};
     
 };
 

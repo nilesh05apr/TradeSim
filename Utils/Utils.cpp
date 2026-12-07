@@ -8,6 +8,9 @@
 
 std::unique_ptr<Utils::Logger> Utils::Logger::instance;
 std::once_flag Utils::Logger::init_instance_flag;
+std::atomic<bool> Utils::Logger::enabled_{true};
+
+void Utils::Logger::setEnabled(bool enabled) { enabled_.store(enabled); }
 
 Utils::Logger& Utils::Logger::getInstance() {
     std::call_once(init_instance_flag, []() {
@@ -17,6 +20,7 @@ Utils::Logger& Utils::Logger::getInstance() {
 }
 
 void Utils::Logger::log(const std::string& message) {
+    if (!enabled_.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> lock(log_mutex);
     auto now = std::chrono::system_clock::now();
     auto now_c = std::chrono::system_clock::to_time_t(now);

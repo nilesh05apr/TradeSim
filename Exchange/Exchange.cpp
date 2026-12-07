@@ -11,7 +11,7 @@ namespace Exchange {
             logger.error("No stocks listed.");
             throw std::invalid_argument("No stocks listed.");
         }
-        isRunning = true;
+        isRunning.store(true);
         for (auto& [symbol, stock] : stocks_) {
             logger.info("Starting process for stock: " + symbol);
             stock->startProcessing();
@@ -19,7 +19,7 @@ namespace Exchange {
     }
 
     void Exchange::stop() {
-        isRunning = false;
+        isRunning.store(false);
         for (auto& [symbol, stock] : stocks_) {
             stock->stopProcessing();
         }
@@ -36,10 +36,11 @@ namespace Exchange {
     }
 
     std::shared_ptr<Stock::Stock>& Exchange::getStock(const std::string& symbol) {
-        if (stocks_.find(symbol) == stocks_.end()) {
+        auto it = stocks_.find(symbol);
+        if (it == stocks_.end()) {
             throw std::invalid_argument("Stock not found.");
         }
-        return stocks_[symbol];
+        return it->second;
     }
 
     void Exchange::placeOrder(const Order::Order& order) {

@@ -1,6 +1,7 @@
 #include<iostream>
 #include<string>
 #include<mutex>
+#include<atomic>
 #include<memory>
 #include "../Order/Order.h"
 
@@ -11,6 +12,8 @@ namespace Utils {
     class Logger {
         public:
         static Logger& getInstance();
+        // Logging is enabled by default; benchmarks/tests may silence it.
+        static void setEnabled(bool enabled);
         void log(const std::string& message);
         void info(const std::string& message);
         void error(const std::string& message);
@@ -25,6 +28,7 @@ namespace Utils {
         static std::once_flag init_instance_flag;
         static std::unique_ptr<Utils::Logger> instance;
         std::mutex log_mutex;
+        static std::atomic<bool> enabled_;
     };
 
 std::string toString(Order::OrderType type);

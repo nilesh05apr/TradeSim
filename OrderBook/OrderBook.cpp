@@ -20,6 +20,7 @@ namespace OrderBook {
                                 + " price\t" + std::to_string(order.price) 
                                 + " quantity\t" + std::to_string(order.quantity);
         logger.info(logMessage);
+        std::lock_guard<std::mutex> lock(mutex_);
         orders_.push(order);
         orderMap_[order.id] = order;
 
@@ -31,17 +32,17 @@ namespace OrderBook {
     }
 
     void OrderBook::stopProcessing() {
-        stopProcessing_ = true;
+        stopProcessing_.store(true);
         logger.info("OrderBook processing thread stopped.");
     }
 
     void OrderBook::cancelOrder(const boost::uuids::uuid& orderId) {
-        if (orderMap_.find(orderId) != orderMap_.end()) {
-            orderMap_.erase(orderId);
-        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        orderMap_.erase(orderId);
     }
 
     void OrderBook::print() const {
+        std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& orderPair : orderMap_) {
             const auto& order = orderPair.second;
             logger.info(
@@ -53,6 +54,7 @@ namespace OrderBook {
     }
 
     void OrderBook::printHistory() const {
+        std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& trade : tradeHistory_) {
             logger.info(
                 "Trade executed: Order ID " + boost::uuids::to_string(trade.id) + 
@@ -65,19 +67,33 @@ namespace OrderBook {
         logger.info("OrderBook::processOrders started.");
         std::vector<Order::Order> buyOrders;
         std::vector<Order::Order> sellOrders;
-        logger.info("Processing orders, order queue size: " + std::to_string(orders_.size()));
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            logger.info("Processing orders, order queue size: " + std::to_string(orders_.size()));
+        }
 
-        while (!stopProcessing_ || !orders_.empty()) {
-            if (orders_.empty()) {
+        for (;;) {
+            Order::Order order;
+            bool empty = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (orders_.empty()) {
+                    empty = true;
+                } else {
+                    order = orders_.top();
+                    orders_.pop();
+                    if (order.type == Order::OrderType::CANCEL) {
+                        orderMap_.erase(order.id);
+                        continue;
+                    }
+                }
+            }
+            if (empty) {
+                if (stopProcessing_.load()) break;
                 logger.warning("No orders to process.");
+                // Sleep outside the lock so producers are not blocked.
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 return;
-            }
-            Order::Order order = orders_.top();
-            orders_.pop();
-            if (order.type == Order::OrderType::CANCEL) {
-                orderMap_.erase(order.id);
-                continue;
             }
 
             if (order.type == Order::OrderType::MARKET_BUY || order.type == Order::OrderType::LIMIT_BUY) {
@@ -97,6 +113,7 @@ namespace OrderBook {
         int matched = 0;
         try {
             logger.info("Matching orders...");
+            std::lock_guard<std::mutex> lock(mutex_);
             matched = MatchOrder::MatchOrder::matchOrders(buyOrders, sellOrders, tradeHistory_);
         } catch (const std::exception &e) {
             logger.error("Order matching error: " + std::string(e.what()));
