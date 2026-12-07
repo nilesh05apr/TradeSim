@@ -48,6 +48,44 @@ make
 ./TradeSim
 ```
 
+## Concurrency
+`OrderBook` state (`orders_`, `orderMap_`, `tradeHistory_`) is guarded by an internal mutex, and the
+stop flag `OrderBook::stopProcessing_` and `Exchange::isRunning` are `std::atomic<bool>`, so
+`stopProcessing()` can be called from another thread while orders are being added, cancelled or
+processed. To check for races, build the stress driver with ThreadSanitizer:
+```sh
+mkdir build-tsan && cd build-tsan
+cmake -DTRADESIM_BUILD_BENCH=ON -DCMAKE_CXX_FLAGS="-fsanitize=thread -g" ..
+make tradesim_tsan_stress && ./tradesim_tsan_stress
+```
+Note: `Exchange::listStock` is not synchronized; list all stocks before starting concurrent order flow.
+
+## Benchmarks
+Plain `<chrono>`, no extra dependencies, logging disabled (`Utils::Logger::setEnabled(false)`).
+```sh
+mkdir build-bench && cd build-bench
+cmake -DCMAKE_BUILD_TYPE=Release -DTRADESIM_BUILD_BENCH=ON ..
+make tradesim_bench
+./tradesim_bench          # optional arg: number of throughput orders (default 1000000)
+```
+Measured on Apple M4, macOS 27.2.1, Apple clang 21.0.0, flags `-O3 -DNDEBUG -std=gnu++17`, seed 42:
+
+| Metric | Result |
+|---|---|
+| Throughput, 1M mixed orders (55% passive limit, 25% crossing limit, 5% market, 15% cancel) | 6,901 orders/sec (144.9 s) |
+
+| Operation (ns) | p50 | p99 | p99.9 |
+|---|---|---|---|
+| add limit order, resting (`OrderBook::addOrder`) | 417 | 1,583 | 4,042 |
+| cancel (`OrderBook::cancelOrder`) | 166 | 791 | 1,500 |
+| add crossing order + match (`addOrder` + `MatchOrder::matchOrders`, 1000 resting orders/side) | 506,625 | 575,541 | 623,084 |
+
+Timer overhead (`steady_clock` now()-now()) is about 0-42 ns. Notes: `matchOrders` re-sorts both sides and scans
+the whole book on every call, and builds log strings even when logging is disabled, so match latency is
+linear in book depth (about 5.7 us at depth 10, 46 us at depth 100, 0.5 ms at depth 1000).
+`OrderBook::processOrders` is not benchmarked because it sleeps 100 ms when its queue drains.
+`cancelOrder` only erases from `orderMap_`; the entry stays in the priority queue.
+
 ## Project Structure
 ```shell
 TradeSim/

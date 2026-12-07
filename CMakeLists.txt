@@ -22,3 +22,18 @@ add_executable(TradeSim main.cpp
                            MatchOrder/MatchOrder.cpp)
 
 target_link_libraries(TradeSim ${Boost_LIBRARIES})
+
+# Benchmarks (off by default): cmake -DTRADESIM_BUILD_BENCH=ON .. && make tradesim_bench
+option(TRADESIM_BUILD_BENCH "Build benchmarks and the ThreadSanitizer stress driver" OFF)
+if(TRADESIM_BUILD_BENCH)
+    set(TRADESIM_LIB_SOURCES Utils/Utils.cpp OrderBook/OrderBook.cpp MatchOrder/MatchOrder.cpp)
+
+    add_executable(tradesim_bench bench/bench.cpp ${TRADESIM_LIB_SOURCES})
+    # Always optimized, independent of CMAKE_BUILD_TYPE.
+    target_compile_options(tradesim_bench PRIVATE -O3)
+    target_compile_definitions(tradesim_bench PRIVATE NDEBUG)
+    target_link_libraries(tradesim_bench ${Boost_LIBRARIES})
+
+    add_executable(tradesim_tsan_stress bench/tsan_stress.cpp ${TRADESIM_LIB_SOURCES})
+    target_link_libraries(tradesim_tsan_stress ${Boost_LIBRARIES})
+endif()
