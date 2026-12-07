@@ -11,7 +11,7 @@ namespace Exchange {
             logger.error("No stocks listed.");
             throw std::invalid_argument("No stocks listed.");
         }
-        isRunning = true;
+        isRunning.store(true);
         for (auto& [symbol, stock] : stocks_) {
             logger.info("Starting process for stock: " + symbol);
             stock->startProcessing();
@@ -19,7 +19,7 @@ namespace Exchange {
     }
 
     void Exchange::stop() {
-        isRunning = false;
+        isRunning.store(false);
         for (auto& [symbol, stock] : stocks_) {
             stock->stopProcessing();
         }
@@ -36,28 +36,26 @@ namespace Exchange {
     }
 
     std::shared_ptr<Stock::Stock>& Exchange::getStock(const std::string& symbol) {
-        if (stocks_.find(symbol) == stocks_.end()) {
+        auto it = stocks_.find(symbol);
+        if (it == stocks_.end()) {
             throw std::invalid_argument("Stock not found.");
         }
-        return stocks_[symbol];
+        return it->second;
     }
 
     void Exchange::placeOrder(const Order::Order& order) {
         try {
             auto& stock = getStock(order.symbol);
+            // Matching is synchronous: the order is matched/rested before this returns.
             stock->addOrder(order);
-            stock->orderBooks_.startProcessing();
-            logger.debug("Order placed: " + boost::uuids::to_string(order.id) + 
-                                            " Type: " + Utils::toString(order.type) +
-                                            " Price: " + std::to_string(order.price) + 
-                                            " Quantity: " + std::to_string(order.quantity));
         } catch (const std::exception& e) {
             logger.error("Failed to place order: " + std::string(e.what()));
         }
     }
 
     void Exchange::cancelOrder(const boost::uuids::uuid& orderId) {
-        logger.warning("Cancelling order: " + boost::uuids::to_string(orderId));
+        if (Utils::Logger::isEnabled())
+            logger.warning("Cancelling order: " + boost::uuids::to_string(orderId));
         for (auto& [symbol, stock] : stocks_) {
             stock->cancelOrder(orderId);
         }
