@@ -6,7 +6,7 @@
 #include "../Order/Order.h"
 
 namespace MatchOrder {
-using namespace Order;
+using Order::OrderType;
 
 class MatchOrder {
 public:
