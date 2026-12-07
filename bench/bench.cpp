@@ -1,12 +1,10 @@
 // TradeSim micro-benchmarks (plain <chrono>, no external dependencies).
 //
-// What is measured (all with logging disabled via Utils::Logger::setEnabled(false)):
-//   * OrderBook::addOrder     - enqueue a resting limit order
-//   * OrderBook::cancelOrder  - cancel by id
-//   * MatchOrder::matchOrders - the matching step OrderBook::processOrders calls,
-//                               run against a resting book of fixed depth
-// OrderBook::processOrders itself is not benchmarked: it sleeps 100 ms whenever
-// its queue drains, which would dominate any timing.
+// Same methodology as the original (pre-price-level-book) benchmark so before/after
+// numbers are comparable: seed 42, logging disabled, steady_clock, 1M-order mixed stream
+// (~55% passive limit, ~25% crossing limit, ~5% market, ~15% cancel), 200k latency
+// samples after 20k warm-up. Everything goes through the public OrderBook::addOrder /
+// cancelOrder; matching now happens inside addOrder.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -16,7 +14,6 @@
 #include <random>
 #include <vector>
 #include "OrderBook.h"
-#include "MatchOrder.h"
 #include "Utils.h"
 
 using Clock = std::chrono::steady_clock;
@@ -27,7 +24,6 @@ namespace {
 
 constexpr double kMid = 100.0;
 constexpr double kTick = 0.01;
-constexpr size_t kBookDepth = 1000;  // resting orders kept per side in the matcher's book
 constexpr uint64_t kSeed = 42;
 
 double price(int ticks) { return kMid + ticks * kTick; }
@@ -37,19 +33,6 @@ Ord makeLimit(std::mt19937_64& rng, bool buy, bool crossing) {
     int off = crossing ? cross(rng) : -passive(rng);  // buy: +off crosses, -off rests below mid
     int t = buy ? off : -off;
     return Ord("AAPL", buy ? OrderType::LIMIT_BUY : OrderType::LIMIT_SELL, price(t), 10);
-}
-
-// Keep the matcher's book bounded: drop the oldest resting orders.
-void capBook(std::vector<Ord>& v) {
-    if (v.size() > kBookDepth) v.erase(v.begin(), v.begin() + (v.size() - kBookDepth));
-}
-
-void seedBook(std::mt19937_64& rng, std::vector<Ord>& buys, std::vector<Ord>& sells) {
-    buys.clear(); sells.clear();
-    for (size_t i = 0; i < kBookDepth; ++i) {
-        buys.push_back(makeLimit(rng, true, false));
-        sells.push_back(makeLimit(rng, false, false));
-    }
 }
 
 struct Stats { double p50, p99, p999, mean; };
@@ -99,38 +82,56 @@ void throughput(size_t N) {
         }
     }
 
-    OrderBook::OrderBook book;
-    std::vector<Ord> buys, sells, trades;
-    seedBook(rng, buys, sells);
-    size_t matchCalls = 0, filled = 0;
+    OrderBook::OrderBook book(1 << 20);
+    size_t cancelHit = 0, withFill = 0;
 
     auto t0 = Clock::now();
     for (auto& op : ops) {
-        switch (op.kind) {
-        case CANCEL:
-            book.cancelOrder(op.cancelId);
-            break;
-        case ADD_PASSIVE:
-            book.addOrder(op.order);
-            (op.order.type == OrderType::LIMIT_BUY ? buys : sells).push_back(op.order);
-            capBook(buys); capBook(sells);
-            break;
-        case ADD_CROSS:
-        case MARKET:
-            book.addOrder(op.order);
-            (op.order.type == OrderType::LIMIT_BUY || op.order.type == OrderType::MARKET_BUY ? buys : sells).push_back(op.order);
-            filled += MatchOrder::MatchOrder::matchOrders(buys, sells, trades);
-            ++matchCalls;
-            capBook(buys); capBook(sells);
-            break;
-        }
+        if (op.kind == CANCEL) cancelHit += book.cancelOrder(op.cancelId);
+        else withFill += book.addOrder(op.order) > 0;
     }
     double secs = std::chrono::duration<double>(Clock::now() - t0).count();
 
-    std::printf("Throughput (N=%zu, seed=%llu): %.2f s -> %.0f orders/sec\n", N,
+    std::printf("Throughput (N=%zu, seed=%llu): %.3f s -> %.0f orders/sec\n", N,
                 (unsigned long long)kSeed, secs, N / secs);
     std::printf("  mix: passive limit %zu, crossing limit %zu, market %zu, cancel %zu\n", nPassive, nCross, nMarket, nCancel);
-    std::printf("  matchOrders calls %zu (with >=1 fill: %zu), trades recorded %zu\n", matchCalls, filled, trades.size());
+    std::printf("  orders that traded %zu, trades recorded %zu, cancels that hit a resting order %zu\n",
+                withFill, book.tradeCount(), cancelHit);
+    std::printf("  final book: %zu resting orders, %zu bid levels, %zu ask levels\n",
+                book.restingOrderCount(), book.levelCount(OrderBook::Side::Buy), book.levelCount(OrderBook::Side::Sell));
+}
+
+// Match latency against a book with `orders` resting orders per side spread over `levels`
+// price levels (level j is j ticks from mid; qty 10 per order). The timed op is a crossing
+// limit order that consumes `sweep` best levels' front orders (sweep == 1: a single fill).
+// After each op the consumed orders are re-added (untimed) so the shape stays constant.
+void matchBench(const char* what, size_t orders, size_t levels, size_t sweep, size_t samples, size_t warmup) {
+    OrderBook::OrderBook book(4 * orders + 64);
+    for (size_t i = 0; i < orders; ++i) {
+        int j = 1 + static_cast<int>(i % levels);
+        book.addOrder(Ord("AAPL", OrderType::LIMIT_SELL, price(j), 10));
+        book.addOrder(Ord("AAPL", OrderType::LIMIT_BUY, price(-j), 10));
+    }
+    std::vector<int64_t> t; t.reserve(samples);
+    size_t trades = 0;
+    for (size_t i = 0; i < samples + warmup; ++i) {
+        bool buy = i % 2;
+        int sgn = buy ? 1 : -1;
+        // Crosses the `sweep` best opposite levels (1..sweep ticks from mid).
+        Ord o("AAPL", buy ? OrderType::LIMIT_BUY : OrderType::LIMIT_SELL, price(sgn * static_cast<int>(sweep)),
+              static_cast<int>(10 * sweep));
+        auto t0 = Clock::now();
+        size_t m = book.addOrder(o);
+        int64_t d = since(t0);
+        if (i >= warmup) { t.push_back(d); trades += m; }
+        for (size_t k = 1; k <= sweep; ++k)   // restore consumed liquidity (back of the level's FIFO)
+            book.addOrder(Ord("AAPL", buy ? OrderType::LIMIT_SELL : OrderType::LIMIT_BUY, price(sgn * static_cast<int>(k)), 10));
+    }
+    char label[80];
+    if (sweep > 1) std::snprintf(label, sizeof label, "%zu levels deep, sweep %zu levels", levels, sweep);
+    else std::snprintf(label, sizeof label, "depth %zu %s/side", what[0] == 'o' ? orders : levels, what);
+    report(label, summarize(t), t.size());
+    if (trades != t.size() * sweep) std::printf("  WARNING: expected %zu trades, saw %zu\n", t.size() * sweep, trades);
 }
 
 // ------------------------------------------------------------------- latency
@@ -177,36 +178,13 @@ void latency(size_t samples, size_t warmup) {
         report("cancel order", summarize(t), t.size());
     }
 
-    { // add crossing order + match against a resting book of kBookDepth per side
-        OrderBook::OrderBook book;
-        std::vector<Ord> buys, sells, trades;
-        seedBook(rng, buys, sells);
-        t.clear();
-        size_t fills = 0;
-        for (size_t i = 0; i < samples + warmup; ++i) {
-            bool buy = i % 2;
-            // Build the order outside the timed region, priced through the current opposite best
-            // so that it always crosses.
-            double px = buy ? std::min_element(sells.begin(), sells.end(), [](const Ord& a, const Ord& b) { return a.price < b.price; })->price + kTick
-                            : std::max_element(buys.begin(), buys.end(), [](const Ord& a, const Ord& b) { return a.price < b.price; })->price - kTick;
-            Ord o("AAPL", buy ? OrderType::LIMIT_BUY : OrderType::LIMIT_SELL, px, 10);
-            auto t0 = Clock::now();
-            book.addOrder(o);
-            (buy ? buys : sells).push_back(o);
-            int m = MatchOrder::MatchOrder::matchOrders(buys, sells, trades);
-            int64_t d = since(t0);
-            if (i >= warmup) { t.push_back(d); fills += m; }
-            // refill resting depth outside the timed region
-            while (buys.size() < kBookDepth) buys.push_back(makeLimit(rng, true, false));
-            while (sells.size() < kBookDepth) sells.push_back(makeLimit(rng, false, false));
-            capBook(buys); capBook(sells);
-            if (trades.size() > 1000000) trades.clear();
-        }
-        char label[64];
-        std::snprintf(label, sizeof label, "add crossing order + match (depth %zu)", kBookDepth);
-        report(label, summarize(t), t.size());
-        std::printf("  (matchOrders reported a fill in %zu of %zu timed ops)\n", fills, t.size());
-    }
+    t.clear();
+    std::printf("\nadd crossing order + match, by resting book depth (each timed op = one addOrder that fully matches;\n"
+                "book is topped back up to its original shape outside the timed region):\n");
+    std::printf("| %-34s | %9s | %9s | %9s | %9s | %8s |\n", "scenario", "p50", "p99", "p99.9", "mean", "n");
+    for (size_t n : {10, 100, 1000}) matchBench("orders", n, std::min<size_t>(n, 20), 1, samples, warmup);
+    for (size_t n : {10, 100, 1000}) matchBench("levels", n, n, 1, samples, warmup);
+    matchBench("levels", 1000, 1000, 10, samples, warmup);
 }
 
 }  // namespace

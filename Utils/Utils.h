@@ -14,6 +14,8 @@ namespace Utils {
         static Logger& getInstance();
         // Logging is enabled by default; benchmarks/tests may silence it.
         static void setEnabled(bool enabled);
+        // Cheap check callers should use before building a log message on a hot path.
+        static bool isEnabled() { return enabled_.load(std::memory_order_relaxed); }
         void log(const std::string& message);
         void info(const std::string& message);
         void error(const std::string& message);

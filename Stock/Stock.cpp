@@ -30,16 +30,11 @@ namespace Stock {
 
 
         void Stock::addOrder(const Order::Order& order) {
-            orderBooks_.addOrder(order);
-            logger.info("Order added: " + boost::uuids::to_string(order.id) + 
-            " Type: " + Utils::toString(order.type) +
-            " Price: " + std::to_string(order.price) + 
-            " Quantity: " + std::to_string(order.quantity));
+            orderBooks_.addOrder(order);  // logs (lazily) itself
         }
 
 
         void Stock::cancelOrder(const boost::uuids::uuid& orderId) {
-            logger.warning("Cancelling order: " + boost::uuids::to_string(orderId));
             orderBooks_.cancelOrder(orderId);
         }
 

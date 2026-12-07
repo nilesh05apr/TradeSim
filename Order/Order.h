@@ -4,6 +4,7 @@
 #include <string>
 #include <chrono>
 #include <exception>
+#include <stdexcept>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
@@ -62,24 +63,6 @@ class Order {
 
     bool operator<(const Order& other) const {
         return timestamp < other.timestamp; // FIFO by time
-    }
-};
-
-// Comparator for Order to use in priority_queue
-struct OrderComparator {
-    bool operator()(const Order& a, const Order& b) const {
-        // Greater price has higher priority for BUY orders, lesser price for SELL orders
-        if (a.type == OrderType::MARKET_BUY || a.type == OrderType::LIMIT_BUY) {
-            if (a.price == b.price) {
-                return a.timestamp > b.timestamp; // Earlier timestamp has priority
-            }
-            return a.price < b.price;
-        } else {
-            if (a.price == b.price) {
-                return a.timestamp > b.timestamp; // Earlier timestamp has priority
-            }
-            return a.price > b.price;
-        }
     }
 };
 

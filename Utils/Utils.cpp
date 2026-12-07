@@ -58,6 +58,8 @@ std::string Utils::toString(Order::OrderType type) {
             return "MARKET_BUY";
         case Order::OrderType::MARKET_SELL:
             return "MARKET_SELL";
+        case Order::OrderType::CANCEL:
+            return "CANCEL";
         default:
             return "UNKNOWN";
     }
